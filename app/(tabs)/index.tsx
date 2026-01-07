@@ -1,98 +1,289 @@
-import { Image } from 'expo-image';
-import { Platform, StyleSheet } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useFocusEffect } from 'expo-router';
+import * as Speech from 'expo-speech';
+import { StatusBar } from 'expo-status-bar';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, AppState, AppStateStatus, FlatList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
-import { HelloWave } from '@/components/hello-wave';
-import ParallaxScrollView from '@/components/parallax-scroll-view';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { Link } from 'expo-router';
+import CategoryFilter from '../../components/CategoryFilter';
+import Header from '../../components/Header';
+import NewsCard from '../../components/NewsCard';
+import { fetchNews, NewsItem } from '../../services/newsService';
 
 export default function HomeScreen() {
-  return (
-    <ParallaxScrollView
-      headerBackgroundColor={{ light: '#A1CEDC', dark: '#1D3D47' }}
-      headerImage={
-        <Image
-          source={require('@/assets/images/partial-react-logo.png')}
-          style={styles.reactLogo}
-        />
-      }>
-      <ThemedView style={styles.titleContainer}>
-        <ThemedText type="title">Welcome!</ThemedText>
-        <HelloWave />
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <ThemedText type="subtitle">Step 1: Try it</ThemedText>
-        <ThemedText>
-          Edit <ThemedText type="defaultSemiBold">app/(tabs)/index.tsx</ThemedText> to see changes.
-          Press{' '}
-          <ThemedText type="defaultSemiBold">
-            {Platform.select({
-              ios: 'cmd + d',
-              android: 'cmd + m',
-              web: 'F12',
-            })}
-          </ThemedText>{' '}
-          to open developer tools.
-        </ThemedText>
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <Link href="/modal">
-          <Link.Trigger>
-            <ThemedText type="subtitle">Step 2: Explore</ThemedText>
-          </Link.Trigger>
-          <Link.Preview />
-          <Link.Menu>
-            <Link.MenuAction title="Action" icon="cube" onPress={() => alert('Action pressed')} />
-            <Link.MenuAction
-              title="Share"
-              icon="square.and.arrow.up"
-              onPress={() => alert('Share pressed')}
-            />
-            <Link.Menu title="More" icon="ellipsis">
-              <Link.MenuAction
-                title="Delete"
-                icon="trash"
-                destructive
-                onPress={() => alert('Delete pressed')}
-              />
-            </Link.Menu>
-          </Link.Menu>
-        </Link>
+  const [news, setNews] = useState<NewsItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [selectedCategory, setSelectedCategory] = useState('All');
+  const [isSpeakingAll, setIsSpeakingAll] = useState(false);
+  const [language, setLanguage] = useState<'en' | 'ne'>('en');
+  const [isLanguageLoaded, setIsLanguageLoaded] = useState(false);
+  // Track which individual card is playing
+  const [playingId, setPlayingId] = useState<string | null>(null);
+  const flatListRef = React.useRef<FlatList>(null);
 
-        <ThemedText>
-          {`Tap the Explore tab to learn more about what's included in this starter app.`}
-        </ThemedText>
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <ThemedText type="subtitle">Step 3: Get a fresh start</ThemedText>
-        <ThemedText>
-          {`When you're ready, run `}
-          <ThemedText type="defaultSemiBold">npm run reset-project</ThemedText> to get a fresh{' '}
-          <ThemedText type="defaultSemiBold">app</ThemedText> directory. This will move the current{' '}
-          <ThemedText type="defaultSemiBold">app</ThemedText> to{' '}
-          <ThemedText type="defaultSemiBold">app-example</ThemedText>.
-        </ThemedText>
-      </ThemedView>
-    </ParallaxScrollView>
+  useFocusEffect(
+    useCallback(() => {
+      return () => {
+        // App has gone to the background (or inactive) or tab switch
+        Speech.stop();
+        setPlayingId(null);
+        setIsSpeakingAll(false);
+      };
+    }, [])
+  );
+
+  useEffect(() => {
+    // Stop any playing audio when language changes
+    Speech.stop();
+    setPlayingId(null);
+    setIsSpeakingAll(false);
+    if (isLanguageLoaded) {
+      loadNews();
+    }
+  }, [language, isLanguageLoaded]); // Reload when language changes
+
+  // Handle App State changes (background/foreground)
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextAppState: AppStateStatus) => {
+      if (nextAppState === 'active') {
+        // App has come to the foreground
+      } else {
+        // App has gone to the background (or inactive)
+        Speech.stop();
+        setPlayingId(null);
+        setIsSpeakingAll(false);
+      }
+    });
+
+    return () => {
+      subscription.remove();
+    };
+  }, []);
+
+  const loadNews = async () => {
+    setLoading(true);
+    const data = await fetchNews(language);
+    setNews(data);
+    setLoading(false);
+  };
+
+  const filteredNews = useMemo(() => {
+    if (selectedCategory === 'All') return news;
+    return news.filter(item => item.category === selectedCategory);
+  }, [news, selectedCategory]);
+
+  // Handle single card playback
+  const handleCardPlay = (item: NewsItem) => {
+    // If clicking the same card that is already playing
+    if (playingId === item.id) {
+      Speech.stop();
+      setPlayingId(null);
+      return;
+    }
+
+    // Stop fundamental "Read All" if active
+    if (isSpeakingAll) {
+      setIsSpeakingAll(false);
+      Speech.stop();
+    }
+
+    // Stop any other current speech
+    Speech.stop();
+    setPlayingId(item.id);
+
+    Speech.speak(item.description, {
+      language: language === 'en' ? 'en-US' : 'ne-NP',
+      pitch: 1.0,
+      rate: 0.9,
+      onDone: () => setPlayingId(null),
+      onStopped: () => setPlayingId(null),
+      onError: () => setPlayingId(null),
+    });
+  };
+
+  const handleReadAll = () => {
+    // Stop single card playback if active
+    if (playingId) {
+      setPlayingId(null);
+      Speech.stop();
+    }
+
+    if (isSpeakingAll) {
+      Speech.stop();
+      setIsSpeakingAll(false);
+      return;
+    }
+
+    if (filteredNews.length === 0) return;
+
+    setIsSpeakingAll(true);
+    let queue = [...filteredNews];
+
+    const speakNext = () => {
+      if (queue.length === 0) {
+        setIsSpeakingAll(false);
+        return;
+      }
+      const item = queue.shift();
+      if (item) {
+        // scroll to item? optional for 'Read All'
+        const textToSpeak = `Next News. ${item.title}. ${item.description}`;
+        Speech.speak(textToSpeak, {
+          language: language === 'en' ? 'en-US' : 'ne-NP',
+          onDone: speakNext,
+          onStopped: () => setIsSpeakingAll(false),
+          onError: () => setIsSpeakingAll(false),
+        });
+      }
+    };
+
+    speakNext();
+  };
+
+  useEffect(() => {
+    loadSavedLanguage();
+  }, []);
+
+  const loadSavedLanguage = async () => {
+    try {
+      const savedLang = await AsyncStorage.getItem('user-language');
+      if (savedLang === 'en' || savedLang === 'ne') {
+        setLanguage(savedLang);
+      }
+    } catch (e) {
+      console.error('Failed to load language', e);
+    } finally {
+      setIsLanguageLoaded(true);
+    }
+  };
+
+  const handleToggleLanguage = async () => {
+    const newLang = language === 'en' ? 'ne' : 'en';
+    setLanguage(newLang);
+    try {
+      await AsyncStorage.setItem('user-language', newLang);
+    } catch (e) {
+      console.error('Failed to save language', e);
+    }
+  };
+
+  const scrollToPlaying = () => {
+    if (!playingId) return;
+    const index = filteredNews.findIndex(n => n.id === playingId);
+    if (index !== -1 && flatListRef.current) {
+      flatListRef.current.scrollToIndex({ index, animated: true, viewPosition: 0.5 });
+    }
+  };
+
+  const headerComponent = (
+    <View>
+      <CategoryFilter
+        selectedCategory={selectedCategory}
+        onSelectCategory={setSelectedCategory}
+      />
+      <View style={styles.sectionHeader}>
+        <Text style={styles.sectionTitle}>Today's News</Text>
+        {/* Read All Speaker Button */}
+        <TouchableOpacity onPress={handleReadAll} style={styles.readAllButton}>
+          <Ionicons name={isSpeakingAll ? "stop-circle" : "play-circle"} size={30} color="#000" />
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+
+  return (
+    <View style={styles.container}>
+      <StatusBar style="light" />
+      <Header language={language} onToggleLanguage={handleToggleLanguage} />
+
+      {loading ? (
+        <View style={styles.center}>
+          <ActivityIndicator size="large" color="#000080" />
+        </View>
+      ) : (
+        <>
+          <FlatList
+            ref={flatListRef}
+            data={filteredNews}
+            keyExtractor={(item) => item.id}
+            renderItem={({ item }) => (
+              <NewsCard
+                title={item.title}
+                date={item.date}
+                category={item.category}
+                summary={item.summary}
+                description={item.description}
+                link={item.link}
+                language={language}
+                isPlaying={playingId === item.id}
+                onTogglePlay={() => handleCardPlay(item)}
+              />
+            )}
+            ListHeaderComponent={headerComponent}
+            ListEmptyComponent={() => (
+              <View style={styles.center}>
+                <Text style={{ marginTop: 20, fontSize: 16, color: '#666' }}>No news available.</Text>
+              </View>
+            )}
+            contentContainerStyle={{ paddingBottom: 80, flexGrow: 1 }}
+            refreshing={loading}
+            onRefresh={loadNews}
+          />
+          {/* Floating Button for scrolling to playing news */}
+          {playingId && (
+            <TouchableOpacity style={styles.floatingButton} onPress={scrollToPlaying}>
+              <Ionicons name="musical-notes" size={24} color="white" />
+              <Text style={{ color: 'white', fontWeight: 'bold', marginLeft: 5 }}>Now Playing</Text>
+            </TouchableOpacity>
+          )}
+        </>
+      )}
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  titleContainer: {
+  // ... existing styles
+  container: {
+    flex: 1,
+    backgroundColor: '#F5F5F5',
+  },
+  center: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  sectionHeader: {
+    flexDirection: 'row',
+    justifyContent: 'center', // Center the title as in image
+    alignItems: 'center',
+    paddingVertical: 15,
+    position: 'relative',
+  },
+  sectionTitle: {
+    fontSize: 22,
+    fontWeight: 'bold',
+    color: '#000',
+  },
+  readAllButton: {
+    position: 'absolute',
+    right: 20,
+  },
+  floatingButton: {
+    position: 'absolute',
+    bottom: 30,
+    alignSelf: 'center',
+    backgroundColor: '#000080',
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+    borderRadius: 25,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-  },
-  stepContainer: {
-    gap: 8,
-    marginBottom: 8,
-  },
-  reactLogo: {
-    height: 178,
-    width: 290,
-    bottom: 0,
-    left: 0,
-    position: 'absolute',
-  },
+    elevation: 5,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.25,
+    shadowRadius: 3.84,
+  }
 });
